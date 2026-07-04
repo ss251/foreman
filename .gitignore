@@ -1,0 +1,52 @@
+# dependencies (bun install)
+node_modules
+
+# output
+out
+dist
+*.tgz
+
+# code coverage
+coverage
+*.lcov
+
+# logs
+logs
+*.log
+report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
+
+# dotenv environment variable files — NEVER commit secrets
+.env
+.env.*
+.env.development.local
+.env.test.local
+.env.production.local
+.env.local
+
+# keys / secrets — NEVER commit
+keys/
+secrets/
+*.pem
+*.key
+*.p12
+*.keystore
+
+# strategy / private source-of-truth — NEVER track in the PUBLIC repo
+# (copied from ~/Developer/okx-ai-genesis/ — dossier, memos, mentor notes, transcripts)
+AGENT_STATE.md
+autoresearch-dossier.md
+*dossier*
+*mentor*
+*memo*
+*transcript*
+
+# caches
+.eslintcache
+.cache
+*.tsbuildinfo
+
+# IntelliJ based IDEs
+.idea
+
+# Finder (MacOS) folder config
+.DS_Store
