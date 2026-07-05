@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "start": "tsx src/server.ts",
+    "demo": "tsx scripts/demo.ts",
+    "day1": "tsx scripts/day1-gate.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   }
