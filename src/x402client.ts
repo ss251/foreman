@@ -1,97 +1,162 @@
 /**
- * FOREMAN — x402 BUYER client (STUB).
+ * FOREMAN — x402 BUYER client.
  *
- * This module hires + pays a single provider over x402 on X Layer and returns a
- * HiredResult carrying the on-chain settlement tx hash. The real signing body is
- * filled by the x402client module agent; this stub locks the interface + the
- * verified SDK call sequence so parallel agents build against a stable contract.
+ * Hires + pays a single provider over x402 on X Layer and returns a HiredResult
+ * carrying the on-chain settlement tx hash. Buyer pays NO gas: the EIP-3009
+ * authorization is signed off-chain; the OKX facilitator broadcasts + covers gas
+ * ("zero gas fees on X Layer"). Foreman needs USDT0 only.
  *
  * ── CONTEXT7-CONFIRMED @okxweb3 BUYER API SURFACE (verified 2026-07-05) ──
- * The OKX SDK ships the MANUAL primitives, NOT a wrapFetch/wrapAxios helper
- * (those are Coinbase-only packages). The buyer loop is:
- *
- *   import { privateKeyToAccount } from 'viem/accounts';
- *   import { ExactEvmScheme } from '@okxweb3/x402-evm';          // new ExactEvmScheme(signer, options?)
- *   import { x402Client, x402HTTPClient } from '@okxweb3/x402-core/client';
- *
- *   const account = privateKeyToAccount(FOREMAN_WALLET_KEY);      // ClientEvmSigner: address + signTypedData
+ * The OKX SDK ships MANUAL primitives (no wrapFetch/wrapAxios — those are Coinbase).
+ * Buyer loop:
+ *   const account = privateKeyToAccount(FOREMAN_WALLET_KEY);         // viem signer
  *   const client  = new x402Client().register('eip155:196', new ExactEvmScheme(account));
  *   const http    = new x402HTTPClient(client);
+ *   1. request endpoint → HTTP 402 with payment headers
+ *   2. required = http.getPaymentRequiredResponse(getHeader)
+ *   3. assertUsdt0(required asset address)                           ← mismatch-trap guard
+ *   4. payload = await client.createPaymentPayload(required)         // signs EIP-3009, no gas
+ *   5. header  = http.encodePaymentSignatureHeader(payload)
+ *   6. retry request WITH header → facilitator broadcasts + pays gas
+ *   7. settle  = http.getPaymentSettleResponse(getHeader) → settle.transaction = tx hash
  *
- *   // 1. hit endpoint → get HTTP 402 with payment headers
- *   // 2. const required = http.getPaymentRequiredResponse((h) => res.headers.get(h));
- *   // 3. VERIFY required asset === USDT0_ADDRESS via assertUsdt0(...)   ← mismatch trap guard
- *   // 4. const payload = await client.createPaymentPayload(required);   // signs EIP-3009 off-chain (no gas)
- *   // 5. const header  = http.encodePaymentSignatureHeader(payload);    // → { 'X-PAYMENT': '...' } style headers
- *   // 6. retry the request WITH `header`; the OKX facilitator broadcasts + pays gas on X Layer
- *   // 7. const settle  = http.getPaymentSettleResponse((h) => res.headers.get(h));
- *   //    settle: { success, status?: 'pending'|'success'|'timeout', payer?, transaction, network }
- *   //    settle.transaction  ← THE on-chain tx hash → HiredResult.payment_tx_hash
- *
- * Buyer pays NO gas: EIP-3009 authorization is signed off-chain; the OKX
- * facilitator broadcasts and covers gas ("zero gas fees on X Layer"). Foreman
- * needs USDT0 only.
+ * The real @okxweb3 wiring lives behind an injectable `X402Transport` so tests
+ * exercise the full 402→sign→retry→settle flow with a fake transport (no funds).
+ * The live transport is constructed lazily and only when a funded wallet is set.
  */
 
 import type { HiredResult, ProviderSpec } from './types.ts';
-import { NETWORK } from './constants.ts';
+import { NETWORK, assertUsdt0 } from './constants.ts';
+
+/** A settled paid call's outcome from the transport layer. */
+export interface PaidCall {
+  /** Raw response body from the provider (post-payment). */
+  body: unknown;
+  /** On-chain settlement tx hash on X Layer. */
+  txHash: string;
+  /** The token address the 402 challenge demanded (already checked against USDT0). */
+  assetAddress: string;
+}
 
 /**
- * Guard the real-signing path behind a funded wallet.
- * Throws loudly when FOREMAN_WALLET_KEY is absent so no code path silently
- * pretends to pay. The x402client module agent calls this at the top of the
- * real payEndpoint body.
- *
- * @returns the 0x-prefixed private key when present.
+ * The transport abstraction. `createLiveTransport` implements the real @okxweb3
+ * buyer loop; tests inject a fake. `payAndCall` MUST: hit the endpoint, read the
+ * 402 challenge, hand the demanded asset address to `verifyAsset` (so we can
+ * assertUsdt0 BEFORE signing), sign + retry, and return the settled body + hash.
+ */
+export interface X402Transport {
+  payAndCall(args: {
+    url: string;
+    method: 'GET' | 'POST';
+    body?: unknown;
+    /** Called with the 402 challenge's asset address; throws to abort before signing. */
+    verifyAsset: (assetAddress: string) => void;
+  }): Promise<PaidCall>;
+}
+
+/**
+ * Guard the real-signing path behind a funded wallet. Throws loudly when
+ * FOREMAN_WALLET_KEY is absent so no code path silently pretends to pay.
  */
 export function requireWalletEnv(): `0x${string}` {
   const key = process.env.FOREMAN_WALLET_KEY;
   if (!key || key.trim() === '') {
     throw new Error(
-      'FOREMAN_WALLET_KEY absent — needs funded X Layer wallet. ' +
-        'Real x402 signing is gated: set FOREMAN_WALLET_KEY to a private key holding ' +
-        'USDT0 on chain 196 (eip155:196) to enable live hire+pay. ' +
-        'Everything else runs with mocked providers/facilitator.',
+      'FOREMAN_WALLET_KEY absent — real x402 signing is gated. Set FOREMAN_WALLET_KEY ' +
+        'to a private key holding USDT0 on chain 196 (eip155:196) to enable live ' +
+        'hire+pay. Everything else runs against injected/mocked transports.',
     );
   }
   return key.startsWith('0x') ? (key as `0x${string}`) : (`0x${key}` as `0x${string}`);
 }
 
 /**
- * Hire + pay a single provider over x402, returning a HiredResult with the
- * on-chain settlement hash in `payment_tx_hash`.
- *
- * STUB: the x402client module agent implements the real body following the
- * CONTEXT7-CONFIRMED sequence documented at the top of this file. Until then this
- * throws via requireWalletEnv() so no path can fake a payment.
- *
- * @param spec   the provider to hire (endpoint, method, price, parser)
- * @param params request parameters (e.g. the target token/address to analyze)
+ * Construct the LIVE @okxweb3 transport. The SDK is imported dynamically so this
+ * module (and the whole test suite) loads without a wallet or the heavy client.
+ */
+export async function createLiveTransport(): Promise<X402Transport> {
+  const privateKey = requireWalletEnv();
+  const { privateKeyToAccount } = await import('viem/accounts');
+  const { ExactEvmScheme } = await import('@okxweb3/x402-evm');
+  const { x402Client, x402HTTPClient } = await import('@okxweb3/x402-core/client');
+
+  const account = privateKeyToAccount(privateKey);
+  /* eslint-disable @typescript-eslint/no-explicit-any */
+  const client = new (x402Client as any)().register(NETWORK, new (ExactEvmScheme as any)(account));
+  const http = new (x402HTTPClient as any)(client);
+  /* eslint-enable @typescript-eslint/no-explicit-any */
+
+  return {
+    async payAndCall({ url, method, body, verifyAsset }) {
+      // 1. First request → expect 402 with payment-required headers.
+      const first = await fetch(url, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        body: method === 'POST' && body !== undefined ? JSON.stringify(body) : undefined,
+      });
+      // 2. Parse the challenge.
+      const required = http.getPaymentRequiredResponse((h: string) => first.headers.get(h));
+      // 3. Surface the demanded asset so the caller can assertUsdt0 BEFORE signing.
+      const asset =
+        required?.accepts?.[0]?.asset ??
+        required?.asset ??
+        required?.accepts?.[0]?.extra?.asset ??
+        '';
+      verifyAsset(String(asset));
+      // 4. Sign EIP-3009 off-chain (no gas). 5. Encode the payment header.
+      const payload = await client.createPaymentPayload(required);
+      const payHeaders = http.encodePaymentSignatureHeader(payload);
+      // 6. Retry WITH the payment header → facilitator settles on X Layer.
+      const paid = await fetch(url, {
+        method,
+        headers: { 'content-type': 'application/json', ...payHeaders },
+        body: method === 'POST' && body !== undefined ? JSON.stringify(body) : undefined,
+      });
+      const paidBody = await paid.json().catch(() => ({}));
+      // 7. Read the settlement receipt → the load-bearing tx hash.
+      const settle = http.getPaymentSettleResponse((h: string) => paid.headers.get(h));
+      const txHash: string = settle?.transaction ?? settle?.txHash ?? '';
+      if (!txHash) throw new Error('x402 settle response carried no transaction hash');
+      return { body: paidBody, txHash, assetAddress: String(asset) };
+    },
+  };
+}
+
+/**
+ * Hire + pay ONE provider over x402. Returns a HiredResult carrying the on-chain
+ * settlement hash on success. `transport` defaults to the live @okxweb3 transport
+ * (needs a funded wallet); tests inject a fake. Never throws — network/parse/asset
+ * failures degrade to { status:'failed' } so a composition can proceed partial.
  */
 export async function payEndpoint(
   spec: ProviderSpec,
-  params: Record<string, unknown>,
+  target: string,
+  transport?: X402Transport,
 ): Promise<HiredResult> {
-  // TODO(x402client agent): implement the real buyer loop.
-  //   1. requireWalletEnv() → build viem account
-  //   2. new x402Client().register(NETWORK, new ExactEvmScheme(account))
-  //   3. fetch spec.endpoint (spec.method + params) → expect 402
-  //   4. http.getPaymentRequiredResponse(...) → assertUsdt0(required asset address)
-  //   5. client.createPaymentPayload(required) → http.encodePaymentSignatureHeader(payload)
-  //   6. retry with payment header → parse body via spec.parse(...)
-  //   7. http.getPaymentSettleResponse(...) → HiredResult{ status:'paid', payment_tx_hash: settle.transaction, output }
-  // On network/parse failure return { status:'failed', ... }; when deliberately
-  // not hiring return { status:'skipped', ... }.
-  void params;
-  void NETWORK;
-  requireWalletEnv(); // loud throw until a funded wallet + real body exist
-
-  // Unreachable while gated; shape shown so callers can see the contract.
-  return {
-    provider: spec.id,
-    output: null,
-    payment_tx_hash: null,
-    status: 'failed',
-    note: 'x402client stub — real body not yet implemented',
-  };
+  try {
+    const tx = transport ?? (await createLiveTransport());
+    const { url, body } = spec.buildRequest(target);
+    const paid = await tx.payAndCall({
+      url,
+      method: spec.method,
+      body,
+      // The USDT0 mismatch-trap guard — refuse to sign for the wrong token.
+      verifyAsset: (assetAddress) => assertUsdt0(assetAddress),
+    });
+    const output = spec.parse(paid.body);
+    return {
+      provider: spec.id,
+      output,
+      payment_tx_hash: paid.txHash,
+      status: 'paid',
+    };
+  } catch (err) {
+    return {
+      provider: spec.id,
+      output: null,
+      payment_tx_hash: null,
+      status: 'failed',
+      note: `hire failed: ${(err as Error).message}`,
+    };
+  }
 }

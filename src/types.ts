@@ -37,6 +37,12 @@ export interface ProviderSpec {
   method: 'GET' | 'POST';
   /** Advertised price in USD (USDT0 units are derived at pay time using 6 decimals). */
   priceUsd: number;
+  /**
+   * Turn a compose `target` (token address / contract / query) into the concrete
+   * HTTP request for this provider's endpoint. Pure, no I/O — returns the URL to
+   * hit and, for POST providers, the JSON body. Defaults to `endpoint` when omitted.
+   */
+  buildRequest(target: string): { url: string; body?: unknown };
   /** Normalize a raw provider response into a ProviderOutput. Pure, no I/O. */
   parse(raw: unknown): ProviderOutput;
 }

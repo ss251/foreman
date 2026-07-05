@@ -1,29 +1,12 @@
 {
   "name": "foreman",
-  "module": "src/server.ts",
+  "version": "0.1.0",
   "type": "module",
-  "private": true,
+  "description": "Foreman — the orchestrator ASP that hires, pays, and composes live okx.ai agents over x402 on X Layer.",
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "start": "tsx src/server.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
-  },
-  "devDependencies": {
-    "@types/bun": "latest",
-    "@types/express": "^5.0.6",
-    "@types/node": "^26.1.0",
-    "tsx": "^4.23.0",
-    "vitest": "^4.1.9"
-  },
-  "peerDependencies": {
-    "typescript": "^6.0.3"
-  },
-  "dependencies": {
-    "@okxweb3/x402-core": "^0.1.0",
-    "@okxweb3/x402-evm": "^0.2.1",
-    "@okxweb3/x402-express": "^0.1.1",
-    "express": "^5.2.1",
-    "viem": "^2.54.3"
   }
 }
