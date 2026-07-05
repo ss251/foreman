@@ -93,4 +93,16 @@ export interface ComposeResult {
     payment_tx_hash: string | null;
     tx_url: string | null;
   }[];
+  /**
+   * Transparent pass-through accounting — the buyer sees exactly what each
+   * subcontractor was paid plus Foreman's flat orchestration fee. Only providers
+   * that actually settled (status === 'paid') contribute to `downstream_usd`.
+   */
+  accounting: {
+    downstream_usd: number;
+    foreman_fee_usd: number;
+    total_usd: number;
+    paid_count: number;
+    failed_count: number;
+  };
 }
